@@ -28,6 +28,8 @@ const els = {
   tabChat: $("#tabChat"), tabLib: $("#tabLib"), viewChat: $("#viewChat"), viewLib: $("#viewLib"),
   fileInput: $("#fileInput"), libProg: $("#libProg"), docList: $("#docList"), libClear: $("#libClear"),
   libQuery: $("#libQuery"), libSearch: $("#libSearch"), libResults: $("#libResults"),
+  tabLearn: $("#tabLearn"), viewLearn: $("#viewLearn"), learnList: $("#learnList"),
+  learnInput: $("#learnInput"), learnAdd: $("#learnAdd"), learnMsg: $("#learnMsg"),
   devLine: $("#devLine"), crash: $("#crashCard"), crashMsg: $("#crashMsg"),
   crashRetry: $("#crashRetry"), wipeModel: $("#wipeModel")
 };
@@ -182,6 +184,11 @@ const CHUNK = 4 * 1024 * 1024;
 const META_KEY = "agent-model-meta";
 const STAGE_KEY = "agent-stage";
 let tfMod = null;
+let BUNDLED = false;
+async function detectBundled() {
+  try { const r = await fetch("./model/qwen/config.json", { method: "HEAD" }); BUNDLED = r.ok; } catch (_) { BUNDLED = false; }
+}
+
 
 async function loadTF() {
   if (tfMod) return tfMod;
@@ -319,7 +326,11 @@ async function loadModel() {
       });
     } else {
       const tf = await loadTF();
-      if (LOCAL && entry.local) {
+      if (BUNDLED) {
+        tf.env.allowRemoteModels = false;
+        tf.env.localModelPath = new URL("./model/", location.href).href;
+        gen = await tf.pipeline("text-generation", "qwen", { dtype: "uint8", device: "wasm", progress_callback: onTfProgress });
+      } else if (LOCAL && entry.local) {
         tf.env.localModelPath = "./models/"; tf.env.allowRemoteModels = false;
         gen = await tf.pipeline("text-generation", entry.local, { dtype: "q4", device: "wasm", progress_callback: onTfProgress });
       } else {
@@ -372,9 +383,10 @@ async function send() {
   busy = true; els.sendBtn.disabled = true;
   let out = "", sources = [];
   try {
+    learnFromUser(text);
     const rows = await allChunks();
     const hits = search(rows, text, 3);
-    let sys = SYS;
+    let sys = SYS + memoryPrompt();
     if (hits.length) {
       sources = [...new Set(hits.map((h) => h.doc))];
       sys += "\n\nمقاطع من مكتبة بلال (استخدمها لو ليها صلة، واذكر اسم الملف):\n" +
@@ -409,6 +421,7 @@ async function send() {
       box.appendChild(s);
     }
     history.push({ role: "assistant", content: out });
+    addFeedback(box, text);
   } catch (err) {
     bubble.textContent = "حصل خطأ: " + (err && err.message ? err.message : String(err));
     console.error(err);
@@ -416,13 +429,143 @@ async function send() {
   busy = false; els.sendBtn.disabled = false; updateStore();
 }
 
+/* ---------------- smart learning (ذاكرة محلية، مش تدريب للموديل) ---------------- */
+const MEM_KEY = "agent-learn-v1";
+const MEM_DEFAULT = { facts: [], rules: [], samples: [] };
+function readMem() {
+  try {
+    const m = JSON.parse(localStorage.getItem(MEM_KEY) || "{}");
+    return { facts: m.facts || [], rules: m.rules || [], samples: m.samples || [] };
+  } catch (_) { return { facts: [], rules: [], samples: [] }; }
+}
+function saveMem(m) { try { localStorage.setItem(MEM_KEY, JSON.stringify(m)); } catch (_) {} updateLearnCount(); }
+function addFact(text, src) {
+  text = String(text || "").trim().replace(/\s+/g, " ").slice(0, 300);
+  if (text.length < 3) return null;
+  const m = readMem();
+  if (m.facts.some((f) => f.text === text)) return null;
+  const f = { id: "f" + Date.now() + Math.random().toString(36).slice(2, 6), text, ts: Date.now(), src: src || "أنت" };
+  m.facts.push(f); if (m.facts.length > 200) m.facts = m.facts.slice(-200);
+  saveMem(m); return f;
+}
+function addRule(text) {
+  text = String(text || "").trim().replace(/\s+/g, " ").slice(0, 400);
+  if (text.length < 3) return null;
+  const m = readMem();
+  const r = { id: "r" + Date.now() + Math.random().toString(36).slice(2, 6), text, ts: Date.now() };
+  m.rules.push(r); if (m.rules.length > 100) m.rules = m.rules.slice(-100);
+  saveMem(m); return r;
+}
+function addSample(text) {
+  text = String(text || "").trim().replace(/\s+/g, " ");
+  if (text.length < 4 || text.length > 200) return;
+  const m = readMem();
+  if (m.samples.includes(text)) return;
+  m.samples.push(text); if (m.samples.length > 12) m.samples = m.samples.slice(-12);
+  saveMem(m);
+}
+function delMemItem(id) {
+  const m = readMem();
+  m.facts = m.facts.filter((x) => x.id !== id);
+  m.rules = m.rules.filter((x) => x.id !== id);
+  saveMem(m); renderLearn();
+}
+function learnFromUser(text) {
+  const t = text.trim();
+  addSample(t);
+  const pats = [
+    [/(?:^|\s)اسمي\s+([^\n،,.!؟]{2,30})/, (m) => "اسمه " + m[1].trim()],
+    [/(?:أنا|انا)\s+(?:من|ساكن في|ساكن فى|عايش في|عايش فى)\s+([^\n،,.!؟]{2,30})/, (m) => "من/ساكن في " + m[1].trim()],
+    [/(?:أنا|انا)\s*(\d{1,2})\s*(?:سنة|سنه|سنةً)/, (m) => "عمره " + m[1] + " سنة"],
+    [/(?:بحب|أحب|احب)\s+([^\n،,.!؟]{2,40})/, (m) => "بيحب " + m[1].trim()],
+    [/(?:مش بحب|ما بحبش|مابحبش|بكره)\s+([^\n،,.!؟]{2,40})/, (m) => "مش بيحب " + m[1].trim()],
+    [/(?:شغلي|بشتغل|أشتغل)\s+([^\n،,.!؟]{2,40})/, (m) => "شغله " + m[1].trim()]
+  ];
+  for (const [re, make] of pats) {
+    const m = t.match(re);
+    if (m && m[1]) addFact(make(m), "اتعلمتها من كلامك");
+  }
+}
+function memoryPrompt() {
+  const m = readMem();
+  let out = "";
+  if (m.facts.length) out += "\n\nحاجات اتعلمتها عن بلال (استخدمها لو ليها صلة بالسؤال، ومتحشهاش كلها في الرد):\n" + m.facts.slice(-30).map((f) => "- " + f.text).join("\n");
+  if (m.rules.length) out += "\n\nتصحيحات بلال ليك (التزم بيها في كل رد):\n" + m.rules.slice(-15).map((r) => "- " + r.text).join("\n");
+  if (m.samples.length) out += "\n\nأمثلة من كلام بلال عشان تحاكي أسلوبه:\n" + m.samples.slice(-4).map((s) => "• " + s).join("\n");
+  return out;
+}
+function updateLearnCount() {
+  const m = readMem();
+  const n = m.facts.length + m.rules.length;
+  if (els.tabLearn) els.tabLearn.textContent = "تعلّمه" + (n ? " (" + n + ")" : "");
+}
+function renderLearn() {
+  const m = readMem();
+  const esc = (s) => String(s).replace(/[<>&]/g, "");
+  let html = "";
+  if (!m.facts.length && !m.rules.length) {
+    html = '<p class="hint">لسه مفيش حاجة. اكتب تحت أي معلومة عنك، أو دُس "غلط" تحت أي رد وهو هيتعلم الصح.</p>';
+  } else {
+    html = m.facts.slice().reverse().map((f) =>
+      '<div class="doc"><span>' + esc(f.text) + '<br><small style="color:var(--dim)">' + esc(f.src) + '</small></span><button class="ghost" data-del="' + f.id + '">امسح</button></div>').join("");
+    if (m.rules.length) {
+      html += '<p class="hint" style="margin-top:12px">تصحيحات:</p>' + m.rules.slice().reverse().map((r) =>
+        '<div class="doc"><span>' + esc(r.text) + '</span><button class="ghost" data-del="' + r.id + '">امسح</button></div>').join("");
+    }
+  }
+  els.learnList.innerHTML = html;
+  els.learnList.querySelectorAll("button[data-del]").forEach((b) => b.addEventListener("click", () => delMemItem(b.getAttribute("data-del"))));
+  updateLearnCount();
+}
+
+function addFeedback(box, question) {
+  const bar = document.createElement("div");
+  bar.className = "fb";
+  const ok = document.createElement("button"); ok.className = "ghost"; ok.textContent = "صح ✓";
+  const no = document.createElement("button"); no.className = "ghost"; no.textContent = "غلط ✗";
+  const teach = document.createElement("button"); teach.className = "ghost"; teach.textContent = "علّمه";
+  bar.appendChild(ok); bar.appendChild(no); bar.appendChild(teach);
+  box.appendChild(bar);
+  ok.addEventListener("click", () => {
+    bar.innerHTML = '<span class="hint">تمام، سجلت إن الرد ده كان صح.</span>';
+    addFact("سأل: " + question.slice(0, 80) + " — الرد ده كان صح", "تأكيد منك");
+  });
+  no.addEventListener("click", () => {
+    bar.innerHTML = "";
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.placeholder = "اكتب الإجابة الصح وأنا هفتكرها"; inp.className = "teachIn";
+    const save = document.createElement("button"); save.textContent = "احفظ";
+    bar.appendChild(inp); bar.appendChild(save);
+    save.addEventListener("click", () => {
+      const v = inp.value.trim();
+      if (v) addRule("لما يسأل: " + question.slice(0, 80) + " → الصح: " + v);
+      bar.innerHTML = '<span class="hint">' + (v ? "اتعلمتها، مش هنساها." : "مفيش حاجة اتكتبت.") + '</span>';
+    });
+  });
+  teach.addEventListener("click", () => {
+    bar.innerHTML = "";
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.placeholder = "أي معلومة عنك تحب أفتكرها"; inp.className = "teachIn";
+    const save = document.createElement("button"); save.textContent = "احفظ";
+    bar.appendChild(inp); bar.appendChild(save);
+    save.addEventListener("click", () => {
+      const v = inp.value.trim();
+      if (v) addFact(v, "علّمتها بنفسك");
+      bar.innerHTML = '<span class="hint">' + (v ? "حفظتها." : "مفيش حاجة اتكتبت.") + '</span>';
+    });
+  });
+}
+
 /* ---------------- wire ---------------- */
 function showTab(which) {
-  const chat = which === "chat";
+  const chat = which === "chat", lib = which === "lib", learn = which === "learn";
   els.viewChat.classList.toggle("hidden", !chat);
-  els.viewLib.classList.toggle("hidden", chat);
+  els.viewLib.classList.toggle("hidden", !lib);
+  els.viewLearn.classList.toggle("hidden", !learn);
   els.tabChat.classList.toggle("on", chat);
-  els.tabLib.classList.toggle("on", !chat);
+  els.tabLib.classList.toggle("on", lib);
+  els.tabLearn.classList.toggle("on", learn);
+  if (learn) renderLearn();
 }
 
 async function init() {
@@ -431,6 +574,7 @@ async function init() {
   hasGPU = await detectGPU();
   setChip(els.gpu, hasGPU ? "WebGPU: متاح" : "WebGPU: غير متاح (هيشتغل على المعالج)", hasGPU ? "ok" : "warn");
   if (!hasGPU) { els.engineSel.value = "wasm"; els.engineSel.querySelector('option[value="webgpu"]').disabled = true; }
+  await detectBundled();
   kind = els.engineSel.value;
   fillModels();
 
@@ -455,6 +599,11 @@ async function init() {
       ? "المتصفح قفل آخر مرة وانت بتنزّل الموديل. اللي نزل محفوظ، ولو دُست تاني هيكمّل من مكانه."
       : "المتصفح قفل آخر مرة وانت بتشغّل الموديل في الرام. التنزيل محفوظ، فمش هينزل تاني. لو قفل تاني: جرّب الموديل الأخف أو اقفل تطبيقات تانية.";
   }
+  if (BUNDLED) {
+    els.hint.textContent = "الموديل متحمّل جوه التطبيق، فمش محتاج نت خالص — حتى أول مرة.";
+    els.modelSel.innerHTML = '<option value="bundled">bilo — Qwen2.5 0.5B (جوه التطبيق)</option>';
+    modelId = "bundled";
+  }
   els.hint.textContent = hasGPU
     ? "التحميل الأول محتاج نت وواي فاي. بعد كده الصفحة والموديل متخزنين على الفون."
     : "متصفحك مش بيدعم WebGPU، فهيشتغل على المعالج وأبطأ. جرّب Chrome لو عايز الوضع السريع.";
@@ -472,6 +621,16 @@ async function init() {
   });
   els.tabChat.addEventListener("click", () => showTab("chat"));
   els.tabLib.addEventListener("click", () => showTab("lib"));
+  els.tabLearn.addEventListener("click", () => showTab("learn"));
+  els.learnAdd.addEventListener("click", () => {
+    const v = els.learnInput.value.trim();
+    if (!v) { els.learnMsg.textContent = "اكتب حاجة الأول."; return; }
+    addFact(v, "علّمتها بنفسك");
+    els.learnInput.value = "";
+    els.learnMsg.textContent = "اتحفظت. هستخدمها في الردود الجاية.";
+    renderLearn();
+  });
+  els.learnInput.addEventListener("keydown", (e) => { if (e.key === "Enter") els.learnAdd.click(); });
   els.fileInput.addEventListener("change", (e) => addFiles([...e.target.files]));
   els.libClear.addEventListener("click", async () => { await clearLib(); await renderDocs(); await updateStore(); els.libResults.innerHTML = ""; });
   els.libSearch.addEventListener("click", async () => {
@@ -484,7 +643,7 @@ async function init() {
   });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW", e));
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (_) {}
-  await renderDocs(); updateStore();
+  await renderDocs(); updateStore(); renderLearn(); updateLearnCount();
 }
 
 init();

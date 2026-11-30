@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>أيجنتي — شغال من غير نت</title>
+<title>bilo — شغال من غير نت</title>
 <meta name="theme-color" content="#12110f">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -49,11 +49,14 @@
   .hit b{color:var(--accent);font-weight:600}
   .file{font-size:13px;color:var(--dim);margin-top:6px}
   input[type=file]{color:var(--dim);font-size:13px}
+  .fb{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  .fb button{padding:5px 10px;font-size:12px}
+  .teachIn{flex:1;min-width:140px;background:#12110f;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 9px;font-size:13px}
 </style>
 </head>
 <body>
 <header>
-  <h1>أيجنتي</h1>
+  <h1>bilo</h1>
   <p class="sub">موديل صغير ومكتبتك، الاتنين على جهازك. بعد أول تحميل بيشتغل من غير نت.</p>
   <div class="chips">
     <span class="chip" id="chip-net">…</span>
@@ -65,6 +68,7 @@
 <nav>
   <button id="tabChat" class="on">المحادثة</button>
   <button id="tabLib">مكتبتي</button>
+  <button id="tabLearn">تعلّمه</button>
 </nav>
 
 <main>
@@ -127,6 +131,20 @@
         <button id="libSearch">ابحث</button>
       </div>
       <div id="libResults"></div>
+    </div>
+  </section>
+
+  <section id="viewLearn" class="hidden">
+    <div class="card">
+      <p class="hint" style="margin-top:0">ده مش تدريب للموديل نفسه — الموديل الصغير مش بيتدرب على تليفونك. ده ملف ذاكرة محلي: كل معلومة أو تصحيح بتتخزن على جهازك، وبتتحط قدام الموديل في كل سؤال، فبيرد عليك على أساس اللي اتعلمه. مفيش حاجة بتطلع من جهازك.</p>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input type="text" id="learnInput" placeholder="اكتب معلومة عنك (اسمك، شغلك، اللي بتحبه…)" style="flex:1">
+        <button id="learnAdd">احفظ</button>
+      </div>
+      <div class="prog" id="learnMsg"></div>
+    </div>
+    <div class="card">
+      <div id="learnList"></div>
     </div>
   </section>
 </main>

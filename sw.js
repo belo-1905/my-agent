@@ -1,5 +1,5 @@
-const VERSION = "agent-shell-v6";
-const ASSETS = "agent-assets-v6";
+const VERSION = "agent-shell-v7";
+const ASSETS = "agent-assets-v7";
 const SHELL = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (e) => {

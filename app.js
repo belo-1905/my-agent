@@ -9,8 +9,8 @@ const SYS = [
 
 const MODELS = {
   webgpu: [
-    { id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5 1.5B — أذكى", size: "≈1.1 جيجا" },
-    { id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5 0.5B — أسرع", size: "≈0.4 جيجا" }
+    { id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5 0.5B — أسرع", size: "≈0.4 جيجا" },
+    { id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5 1.5B — أذكى (محتاج رام أكتر)", size: "≈1.1 جيجا" }
   ],
   wasm: [
     { id: "onnx-community/Qwen2.5-0.5B-Instruct", dtype: "uint8", label: "Qwen2.5 0.5B — عربي أحسن", size: "≈512 ميجا" },
@@ -47,8 +47,22 @@ async function updateStore() {
     setChip(els.store, "متخزّن: " + ((e.usage || 0) / 1048576).toFixed(0) + " ميجا", "ok");
   } catch (_) { setChip(els.store, "التخزين: غير معروف"); }
 }
+let gpuLimits = null;
 async function detectGPU() {
-  try { if (!navigator.gpu) return false; return !!(await navigator.gpu.requestAdapter()); } catch (_) { return false; }
+  try {
+    if (!navigator.gpu) return false;
+    const ad = await navigator.gpu.requestAdapter();
+    if (!ad) return false;
+    try {
+      const L = ad.limits || {};
+      gpuLimits = {
+        workgroup: L.maxComputeWorkgroupStorageSize || 0,
+        buffer: L.maxStorageBufferBindingSize || 0,
+        invocations: L.maxComputeInvocationsPerWorkgroup || 0
+      };
+    } catch (_) { gpuLimits = null; }
+    return true;
+  } catch (_) { return false; }
 }
 function setProgress(p, text) {
   els.bar.style.width = (Math.max(0, Math.min(1, p || 0)) * 100).toFixed(1) + "%";
@@ -309,42 +323,60 @@ function onTfProgress(p) {
     setProgress(p.progress / 100, "بيحمّل في الرام: " + (p.file || "") + " " + Math.round(p.progress) + "%");
 }
 
+async function loadWasmModel(entry) {
+  const tf = await loadTF();
+  if (BUNDLED) {
+    tf.env.allowRemoteModels = false;
+    tf.env.localModelPath = new URL("./model/", location.href).href;
+    gen = await tf.pipeline("text-generation", "qwen", { dtype: "uint8", device: "wasm", progress_callback: onTfProgress });
+  } else if (LOCAL && entry.local) {
+    tf.env.localModelPath = "./models/"; tf.env.allowRemoteModels = false;
+    gen = await tf.pipeline("text-generation", entry.local, { dtype: "q4", device: "wasm", progress_callback: onTfProgress });
+  } else {
+    setStage("download");
+    await downloadAll(entry, (done, total) => {
+      setProgress(done / total, "بينزّل الموديل: " + mb(done) + " / " + mb(total) + " ميجا");
+    });
+    setStage("load");
+    setProgress(1, "الموديل نزل خلاص. بيحمّل في الرام دلوقتي… (أول مرة بتاخد وقت)");
+    tf.env.useCustomCache = true; tf.env.customCache = makeCustomCache();
+    try { tf.env.backends.onnx.wasm.numThreads = 1; } catch (_) {}
+    gen = await tf.pipeline("text-generation", entry.id, { dtype: entry.dtype, device: "wasm", progress_callback: onTfProgress });
+  }
+  tok = gen.tokenizer;
+}
+
 async function loadModel() {
   if (busy) return;
   busy = true; els.loadBtn.disabled = true; els.crash.classList.add("hidden");
   kind = els.engineSel.value; modelId = els.modelSel.value;
-  const entry = (MODELS[kind] || []).find((m) => m.id === modelId) || {};
+  let entry = (MODELS[kind] || []).find((m) => m.id === modelId) || {};
   try {
     if (kind === "webgpu") {
-      setStage("load");
-      setProgress(0, "بجهّز WebGPU…");
-      let webllm;
-      try { webllm = await import("./vendor/web-llm.js"); }
-      catch (_) { webllm = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js"); }
-      engine = await webllm.CreateMLCEngine(modelId, {
-        initProgressCallback: (r) => setProgress(r.progress || 0, r.text || "")
-      });
-    } else {
-      const tf = await loadTF();
-      if (BUNDLED) {
-        tf.env.allowRemoteModels = false;
-        tf.env.localModelPath = new URL("./model/", location.href).href;
-        gen = await tf.pipeline("text-generation", "qwen", { dtype: "uint8", device: "wasm", progress_callback: onTfProgress });
-      } else if (LOCAL && entry.local) {
-        tf.env.localModelPath = "./models/"; tf.env.allowRemoteModels = false;
-        gen = await tf.pipeline("text-generation", entry.local, { dtype: "q4", device: "wasm", progress_callback: onTfProgress });
-      } else {
-        setStage("download");
-        const urls = await downloadAll(entry, (done, total) => {
-          setProgress(done / total, "بينزّل الموديل: " + mb(done) + " / " + mb(total) + " ميجا");
-        });
+      try {
         setStage("load");
-        setProgress(1, "الموديل نزل خلاص. بيحمّل في الرام دلوقتي… (أول مرة بتاخد وقت)");
-        tf.env.useCustomCache = true; tf.env.customCache = makeCustomCache();
-        try { tf.env.backends.onnx.wasm.numThreads = 1; } catch (_) {}
-        gen = await tf.pipeline("text-generation", entry.id, { dtype: entry.dtype, device: "wasm", progress_callback: onTfProgress });
+        setProgress(0, "بجهّز WebGPU…");
+        let webllm;
+        try { webllm = await import("./vendor/web-llm.js"); }
+        catch (_) { webllm = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js"); }
+        engine = await webllm.CreateMLCEngine(modelId, {
+          initProgressCallback: (r) => setProgress(r.progress || 0, r.text || "")
+        });
+      } catch (gpuErr) {
+        console.warn("WebGPU failed, falling back to CPU", gpuErr);
+        engine = null;
+        const msg = (gpuErr && gpuErr.message) ? gpuErr.message : String(gpuErr);
+        setProgress(0, "WebGPU مش قادر يشغّل الموديل ده على جهازك، بحوّل أوتوماتيك للمعالج…");
+        els.crash.classList.remove("hidden");
+        els.crashMsg.textContent = "المتصفح قال إن WebGPU مش مدعوم بالكامل على جهازك (" + msg.slice(0, 120) + "). مش مشكلة، هستخدم المعالج بداله — أبطأ شوية بس بيشتغل. سيب الصفحة مفتوحة.";
+        kind = "wasm"; els.engineSel.value = "wasm";
+        fillModels();
+        entry = (MODELS.wasm || [])[0] || {};
+        modelId = entry.id;
+        await loadWasmModel(entry);
       }
-      tok = gen.tokenizer;
+    } else {
+      await loadWasmModel(entry);
     }
     ready = true; clearStage();
     setProgress(1, "الموديل جاهز: " + modelId);
@@ -574,6 +606,11 @@ async function init() {
   hasGPU = await detectGPU();
   setChip(els.gpu, hasGPU ? "WebGPU: متاح" : "WebGPU: غير متاح (هيشتغل على المعالج)", hasGPU ? "ok" : "warn");
   if (!hasGPU) { els.engineSel.value = "wasm"; els.engineSel.querySelector('option[value="webgpu"]').disabled = true; }
+  else if (gpuLimits && gpuLimits.workgroup && gpuLimits.workgroup < 32768) {
+    els.engineSel.value = "wasm"; kind = "wasm"; fillModels();
+    const o = els.engineSel.querySelector('option[value="webgpu"]');
+    if (o) o.textContent = "سريع (WebGPU) — مش متوافق مع جهازك";
+  }
   await detectBundled();
   kind = els.engineSel.value;
   fillModels();
@@ -587,6 +624,7 @@ async function init() {
     const est = await navigator.storage.estimate();
     if (est.quota) bits.push("مساحة التخزين: " + Math.round(est.quota / 1073741824) + " جيجا");
   } catch (_) {}
+  if (gpuLimits && gpuLimits.workgroup) bits.push("حد WebGPU: " + Math.round(gpuLimits.workgroup / 1024) + " كيلو");
   els.devLine.textContent = "جهازك: " + (bits.join(" · ") || "مش معروف للمتصفح");
   if (!hasGPU && dm && dm <= 4) {
     els.modelSel.value = "onnx-community/SmolLM2-360M-Instruct-ONNX";
